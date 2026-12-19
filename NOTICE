@@ -20,21 +20,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 1. 词库数据 data/memes.json(.gz)
    ------------------------------------------------------------------
-   名称：chinese-meme-dict — 中文网络梗词库
-   许可：Creative Commons Attribution 4.0 International (CC BY 4.0)
-   作者：sky（出品/出力）、楠（Token赞助）
-   来源：https://github.com/re-skylar/chinese-meme-dict
-   全文：https://creativecommons.org/licenses/by/4.0/legalcode
-
-   说明：词库中的释义文本由 AI 原创撰写，未复制任何百科或网站原文。
-   根据 CC BY 4.0，使用时必须保留署名。本插件在以下位置履行署名义务：
-     - 本 NOTICE 文件
-     - README.md
-     - /玩梗库 指令的输出
-     - 启动日志
-
-   注意：CC BY 4.0 仅覆盖 data/ 目录下的词库数据。
-   代码部分（*.py 等）适用前述 AGPL-3.0，不适用 CC BY 4.0。
+   来源：梗维基 cnmeme.wiki 公开接口（https://cnmeme.wiki/api/v1/public/memes）
+   补充来源：萌娘百科公开页面（https://zh.moegirl.org.cn，作品梗 / 网络流行语句 / 迷因分类）
+   版权归 cnmeme.wiki、萌娘百科及原作者所有；本插件仅做本地缓存与检索，并在每条词条中保留来源链接。
+   已过滤颜文字、普通食物与日常词，只保留有出处/用法的网络梗。
+   面板升级与词库重构：娜莉灵。
+   注意：本插件代码部分（*.py 等）适用前述 AGPL-3.0。
 
 2. 设计思路参考
    ------------------------------------------------------------------

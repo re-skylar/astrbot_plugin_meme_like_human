@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict, deque
 from pathlib import Path
@@ -94,9 +95,13 @@ class MemeLikeHumanPlugin(Star):
         self.bundled_dir = Path(__file__).parent / "data"
 
         # ---------- 组件 ----------
+        self.schema = self._load_schema()
         self.kb = MemeKnowledge(self.data_dir, self.bundled_dir, self.config)
+        self.kb.fallback_key_getter = self._resolve_deepseek_key
         self.store: JargonStore | None = None
         self.miner: JargonMiner | None = None
+        self._panel_api = None
+        self._register_panel()
 
         self._limiter = RateLimiter()
 
@@ -113,33 +118,39 @@ class MemeLikeHumanPlugin(Star):
     async def initialize(self) -> None:
         logger.info("[玩梗] 插件加载中…")
 
-        if self.meme_enabled:
-            try:
-                await self.kb.initialize()
-                self.kb.start_update_task()
-            except Exception as e:
-                logger.error(f"[玩梗] 词库初始化失败：{e}")
+        # 词库与黑话库始终初始化：面板需要在功能开关关闭时也能查看/编辑，
+        # 聊天侧是否生效由 meme_enabled / jargon_enabled 控制。
+        try:
+            await self.kb.initialize()
+        except Exception as e:
+            logger.error(f"[玩梗] 词库初始化失败：{e}")
 
-        if self.jargon_enabled:
-            try:
-                self.store = JargonStore(self.data_dir / "jargon.db")
-                self.miner = JargonMiner(self.context, self.store, self.config)
-                st = self.store.stats()
-                logger.info(
-                    f"[玩梗] 黑话库就绪：总数 {st['total']}，已学会 {st['learned']}"
-                )
-            except Exception as e:
-                logger.error(f"[玩梗] 黑话库初始化失败：{e}")
-                self.store = None
-                self.miner = None
+        try:
+            self.store = JargonStore(self.data_dir / "jargon.db")
+            self.miner = JargonMiner(self.context, self.store, self.config)
+            st = self.store.stats()
+            logger.info(
+                f"[玩梗] 黑话库就绪：总数 {st['total']}，已学会 {st['learned']}"
+            )
+        except Exception as e:
+            logger.error(f"[玩梗] 黑话库初始化失败：{e}")
+            self.store = None
+            self.miner = None
 
-        notice = self.kb.attribution.get("required_notice") if self.meme_enabled else ""
+        self._refresh_runtime_config()
+        notice = self.kb.attribution.get("required_notice") or ""
         if notice:
             logger.info(f"[玩梗] 词库署名：{notice}")
 
         logger.info("[玩梗] 插件加载完成")
 
     async def terminate(self) -> None:
+        if self._panel_api is not None:
+            try:
+                self._panel_api.unregister(getattr(self, "context", None))
+            except Exception:
+                pass
+            self._panel_api = None
         await self.kb.terminate()
         if self.store is not None:
             try:
@@ -381,13 +392,15 @@ class MemeLikeHumanPlugin(Star):
         if not hits:
             return ""
 
-        lines = ["[梗参考]"]
+        lines = ["[梗参考] 以下梗出现在对话里，理解后自然回应，不要生硬解释或刻意玩梗。"]
         total = 0
         for h in hits:
             meaning = _condense(h.get("meaning") or "", 40)
             if not meaning:
                 continue
-            line = f"- {h['term']}：{meaning}"
+            label = h.get("work") or h.get("category") or ""
+            prefix = f"{h['term']}（{label}）" if label else h["term"]
+            line = f"- {prefix}：{meaning}"
             if total + len(line) + 1 > self.inject_max_chars:
                 break
             lines.append(line)
@@ -500,7 +513,10 @@ class MemeLikeHumanPlugin(Star):
                 if len(parts) < 3:
                     yield event.plain_result("用法：/黑话库 add <词> <含义>")
                     return
-                rec = self.store.add_manual(parts[1], parts[2])
+                umo = getattr(event, "unified_msg_origin", "") or ""
+                rec = self.store.add_manual(
+                    parts[1], parts[2], scopes=[umo] if umo else None
+                )
                 yield event.plain_result(
                     f"已录入：{parts[1]} = {parts[2]}" if rec else "录入失败。"
                 )
@@ -545,7 +561,11 @@ class MemeLikeHumanPlugin(Star):
         if sub.isdigit():
             page = int(sub)
 
-        rows, total = self.store.list_jargon(page=page, page_size=10)
+        umo = getattr(event, "unified_msg_origin", "") or ""
+        res = self.store.list_entries(
+            scope=umo, status="learned", page=page, page_size=10
+        )
+        rows, total = res["items"], res["total"]
         if not rows:
             yield event.plain_result(
                 "还没学会任何黑话。\n"
@@ -577,3 +597,276 @@ class MemeLikeHumanPlugin(Star):
             return sid in {str(a) for a in admins}
         except Exception:
             return False
+
+    # ------------------------------------------------------------ 配置 / 面板
+
+    def _load_schema(self) -> dict:
+        try:
+            path = Path(__file__).parent / "_conf_schema.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            logger.warning(f"[玩梗] 读取配置 schema 失败：{e}")
+            return {}
+
+    def _register_panel(self) -> None:
+        try:
+            from .panel_api import PanelApi
+
+            self._panel_api = PanelApi(self)
+            self._panel_api.register(self.context)
+        except Exception as e:
+            logger.warning(f"[玩梗] 面板接口注册失败：{e}")
+            self._panel_api = None
+
+    def _resolve_deepseek_key(self) -> str:
+        """从 AstrBot 的 provider_sources 里探测 DeepSeek Key。"""
+        try:
+            getter = getattr(self.context, "get_config", None)
+            cfg = getter() if callable(getter) else None
+            if not isinstance(cfg, dict):
+                return ""
+            sources = cfg.get("provider_sources") or []
+            if not isinstance(sources, list):
+                return ""
+            for src in sources:
+                if not isinstance(src, dict) or src.get("enable") is False:
+                    continue
+                pt = str(src.get("provider_type") or src.get("type") or "").lower()
+                base = str(src.get("api_base") or "").lower()
+                if "deepseek" in pt or "api.deepseek.com" in base:
+                    raw_key = src.get("key")
+                    if isinstance(raw_key, (list, tuple)):
+                        key = next(
+                            (str(item).strip() for item in raw_key if str(item).strip()),
+                            "",
+                        )
+                    else:
+                        key = str(raw_key or "").strip()
+                    if key:
+                        return key
+        except Exception:
+            pass
+        return ""
+
+    def _refresh_runtime_config(self) -> None:
+        c = self.config or {}
+
+        def _int(key: str, default: int, minimum: int = 0) -> int:
+            try:
+                v = int(c.get(key, default))
+            except Exception:
+                v = default
+            return max(minimum, v)
+
+        self.meme_enabled = bool(c.get("meme_enabled", True))
+        self.inject_enabled = bool(c.get("inject_enabled", True))
+        self.inject_max_memes = _int("inject_max_memes", 2, 1)
+        self.inject_max_chars = _int("inject_max_chars", 120, 1)
+        self.jargon_enabled = bool(c.get("jargon_enabled", True))
+        self.learn_frequency = _int("learn_frequency", 40, 5)
+        self.extract_max = _int("extract_max", 10, 1)
+        self.learn_daily_max = _int("learn_daily_max", 30, 0)
+        self.infer_daily_max = _int("infer_daily_max", 20, 0)
+        self.jargon_inject_max = _int("inject_max", 5, 1)
+        self.jargon_inject_chars = _int("jargon_inject_max_chars", 150, 1)
+        self.listen_private = bool(c.get("listen_private", False))
+        self.blacklist = self._parse_blacklist(c.get("blacklist_groups", ""))
+        if self.miner is not None:
+            try:
+                self.miner.extract_max = self.extract_max
+            except Exception:
+                pass
+        kb = getattr(self, "kb", None)
+        if kb is not None:
+            try:
+                active = (
+                    self.meme_enabled
+                    and bool(c.get("auto_update_dict", True))
+                    and getattr(kb, "_conn", None) is not None
+                )
+                if active:
+                    kb.start_update_task()
+                else:
+                    kb.stop_update_task()
+            except Exception:
+                pass
+
+    def _coerce_setting(self, key: str, value):
+        spec = (self.schema or {}).get(key)
+        if not isinstance(spec, dict):
+            return False, f"不认识配置项：{key}"
+        typ = str(spec.get("type") or "string")
+        if typ == "bool":
+            if isinstance(value, bool):
+                return True, value
+            if isinstance(value, (int, float)):
+                return True, bool(value)
+            if isinstance(value, str):
+                s = value.strip().lower()
+                if s in ("true", "1", "yes", "on", "开", "启用", "是"):
+                    return True, True
+                if s in ("false", "0", "no", "off", "关", "禁用", "否", ""):
+                    return True, False
+            return False, "需要布尔值（开/关）"
+        if typ == "int":
+            if isinstance(value, bool):
+                return False, "需要整数"
+            try:
+                raw = int(str(value).strip())
+            except Exception:
+                return False, "需要整数"
+            lo = spec.get("minimum", spec.get("min"))
+            hi = spec.get("maximum", spec.get("max"))
+            if lo is not None and raw < int(lo):
+                return False, f"不能小于 {lo}"
+            if hi is not None and raw > int(hi):
+                return False, f"不能大于 {hi}"
+            return True, raw
+        if typ in ("string", "text"):
+            raw = "" if value is None else str(value)
+            if len(raw) > 4000:
+                return False, "内容过长（最多 4000 字符）"
+            return True, raw
+        if typ == "list":
+            if isinstance(value, list):
+                return True, [str(v) for v in value if str(v).strip()]
+            if isinstance(value, str):
+                return True, [
+                    x.strip() for x in re.split(r"[,，\n]+", value) if x.strip()
+                ]
+            return False, "需要列表"
+        return True, value
+
+    def apply_setting(self, key: str, value) -> dict:
+        """面板与原生配置共用的唯一写入通道：校验→落盘→运行期即时生效。"""
+        spec = (self.schema or {}).get(key)
+        if not isinstance(spec, dict):
+            return {
+                "ok": False, "key": key, "effective": None, "saved": False,
+                "message": f"不认识配置项：{key}",
+            }
+        ok, parsed = self._coerce_setting(key, value)
+        if not ok:
+            return {
+                "ok": False, "key": key,
+                "effective": (self.config or {}).get(key),
+                "saved": False, "message": str(parsed),
+            }
+        if key == "provider_id" and parsed:
+            checker = getattr(self.context, "get_provider_by_id", None)
+            if callable(checker):
+                try:
+                    found = checker(parsed)
+                except Exception:
+                    found = None
+                if found is None:
+                    return {
+                        "ok": False, "key": key,
+                        "effective": (self.config or {}).get(key),
+                        "saved": False,
+                        "message": f"模型来源不存在：{parsed}，请从下拉列表选择或留空跟随主模型",
+                    }
+        self.config[key] = parsed
+        saved = True
+        save_err = ""
+        saver = getattr(self.config, "save_config", None)
+        if callable(saver):
+            try:
+                saver()
+            except Exception as exc:
+                saved = False
+                save_err = str(exc)
+                logger.warning(f"[玩梗] 配置写回失败：{exc}")
+        else:
+            saved = False
+            save_err = "配置对象不可写（没有 save_config）"
+        self._refresh_runtime_config()
+        effective = (self.config or {}).get(key)
+        message = (
+            f"已设为 {effective!r}"
+            if saved
+            else f"已生效但未能写入配置文件（重启后会回到旧值）：{save_err}"
+        )
+        return {
+            "ok": True, "key": key, "effective": effective,
+            "saved": saved, "message": message,
+        }
+
+    def preview_injection(self, text: str, umo: str = "") -> dict:
+        """本地模拟一次注入，不调 LLM、不触发兜底搜索。"""
+        text = str(text or "").strip()
+        result: dict = {
+            "text": text,
+            "umo": umo,
+            "meme": {"enabled": False, "hits": [], "block": "", "fallback_search": False},
+            "jargon": {"enabled": False, "hits": [], "block": "", "records": 0},
+            "blocks": [],
+            "combined": "",
+        }
+        if self.meme_enabled and self.inject_enabled and text:
+            hits = self.kb.match(text, limit=self.inject_max_memes)
+            fallback = False
+            if not hits and ASK_PATTERN.search(text):
+                fallback = bool(self.config.get("search_enabled", True))
+            lines = ["[梗参考] 以下梗出现在对话里，理解后自然回应，不要生硬解释或刻意玩梗。"]
+            total = 0
+            for h in hits:
+                meaning = _condense(h.get("meaning") or "", 40)
+                if not meaning:
+                    continue
+                label = h.get("work") or h.get("category") or ""
+                prefix = f"{h['term']}（{label}）" if label else h["term"]
+                line = f"- {prefix}：{meaning}"
+                if total + len(line) + 1 > self.inject_max_chars:
+                    break
+                lines.append(line)
+                total += len(line) + 1
+            block = ""
+            if len(lines) > 1:
+                block = BOUND_BEGIN + "\n" + "\n".join(lines) + "\n" + BOUND_END
+            result["meme"] = {
+                "enabled": True,
+                "hits": [
+                    {
+                        "term": h["term"],
+                        "meaning": h.get("meaning") or "",
+                        "category": h.get("category") or "",
+                        "work": h.get("work") or "",
+                        "usage": h.get("usage") or "",
+                    }
+                    for h in hits
+                ],
+                "block": block,
+                "fallback_search": fallback,
+            }
+            if block:
+                result["blocks"].append(block)
+        if self.jargon_enabled and self.store is not None and text:
+            records = self.store.all_for_match(umo)
+            matches = match_jargons(
+                text, records=records, limit=self.jargon_inject_max
+            )
+            body = format_injection(matches, max_chars=self.jargon_inject_chars)
+            block = ""
+            if body:
+                block = BOUND_BEGIN + "\n" + body + "\n" + BOUND_END
+            result["jargon"] = {
+                "enabled": True,
+                "hits": [
+                    {
+                        "content": m["content"],
+                        "meaning": m["meaning"],
+                        "count": m["count"],
+                        "score": m.get("score"),
+                    }
+                    for m in matches
+                ],
+                "block": block,
+                "records": len(records),
+            }
+            if block:
+                result["blocks"].append(block)
+        result["combined"] = "\n\n".join(result["blocks"])
+        return result
+

@@ -1,24 +1,25 @@
 name: astrbot_plugin_meme_like_human
 display_name: 像人一样玩梗
-short_desc: 内置万条梗库，让 bot 听懂群里的梗和黑话
+short_desc: 内置万条梗库，让 bot 听懂群里的梗和黑话，带可增删改的网页面板
 desc: |
   **像人一样玩梗** —— 让机器人真正听懂中文网络梗和群内黑话，而不是硬猜。
 
   核心能力：
-  - **内置 10,808 条中文网络梗词库**，本地毫秒级查询，零网络依赖
+  - **内置 10,469 条真梗词库**（cnmeme.wiki + 萌娘百科，按游戏/影视/动漫/日常等分区），本地毫秒级查询，零网络依赖
   - **被动注入**：聊天中自动识别梗并注入语义，模型自然理解
   - **群内黑话自学习**：从聊天记录挖掘本群黑话（双路对照判定）
   - **兜底搜索**：未收录的梗可走 DeepSeek 搜索，并写回本地自学习
+  - **网页面板**（AstrBot 4.30+）：按分区查看梗库，可勾选启用分区和单条梗；全网梗库与群黑话都能查看、新增、编辑、删除、恢复默认；支持注入预览；全部 19 个配置项可在面板里修改（含模型下拉）
 
   指令：
   - `/玩梗 <词>` 查询梗的完整释义
   - `/玩梗库` 查看词库统计
   - `/黑话库` 查看/管理已学会的群内黑话（管理员）
 
-  > 词库来源：[chinese-meme-dict](https://github.com/re-skylar/chinese-meme-dict)（CC BY 4.0）
-  > 作者：sky（出力）、楠（出token）
+  > 词库来源：[cnmeme.wiki](https://cnmeme.wiki) 公开接口 + [萌娘百科](https://zh.moegirl.org.cn) 公开页面（版权归站方及原作者，保留来源链接）
+  > 面板升级与词库重构：娜莉灵
   > 黑话双路对照思路参考 [MaiBot](https://github.com/Mai-with-u/MaiBot)（GPL-3.0），代码独立实现。
-version: 1.0.0
+version: 1.2.1
 author: re-skylar
 repo: https://github.com/re-skylar/astrbot_plugin_meme_like_human
 astrbot_version: ">=4.17.0"
@@ -31,4 +32,11 @@ tags:
   - meme
   - jargon
   - slang
+  - 面板
 social_link: https://github.com/re-skylar
+views:
+  - name: panel
+    target: plugin_page
+    title: 玩梗面板
+    description: 全网梗库 / 群黑话的查看、新增、编辑、删除与恢复默认；注入预览；全部配置项可改（模型用下拉选择）
+    version: 1

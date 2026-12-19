@@ -36,3 +36,11 @@ local_*.json
 
 # 本地测试脚本（不随插件发布）
 .test/
+
+# AstrBot 运行时产物（勿提交）
+data/cmd_config.json
+data/t2i_templates/
+data/temp/
+plugin_data/
+*.log
+panel_audit.jsonl
